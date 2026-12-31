@@ -39,7 +39,9 @@ FIELDS = {
 class StubClient(MockLLMClient):
     """Returns a fixed reply, or raises a given error."""
 
-    def __init__(self, reply: str | None = "Fine", error: Exception | None = None) -> None:
+    def __init__(
+        self, reply: str | None = "Fine", error: Exception | None = None
+    ) -> None:
         self.reply = reply
         self.error = error
 
@@ -56,7 +58,9 @@ def send(
 ) -> tuple[Any, dict[str, Any], str]:
     """Send one chat request. Returns the response, its audit entry, and the raw log."""
     lines: list[str] = []
-    client = TestClient(create_app(client=upstream or StubClient(), audit_sink=lines.append))
+    client = TestClient(
+        create_app(client=upstream or StubClient(), audit_sink=lines.append)
+    )
     body = {"model": "test-model", "messages": [{"role": "user", "content": content}]}
     response = client.post(URL, json=body | overrides)
     assert len(lines) == 1
@@ -71,7 +75,9 @@ def test_allow_entry_is_complete() -> None:
     age = datetime.now(UTC) - datetime.fromisoformat(entry["timestamp"])
     assert timedelta(0) <= age < timedelta(minutes=1)
     assert entry["latency_ms"] >= 0
-    assert {key: entry[key] for key in FIELDS - {"timestamp", "request_id", "latency_ms"}} == {
+    assert {
+        key: entry[key] for key in FIELDS - {"timestamp", "request_id", "latency_ms"}
+    } == {
         "decision": "ALLOW",
         "matched_rules": [],
         "input_redactions": [],

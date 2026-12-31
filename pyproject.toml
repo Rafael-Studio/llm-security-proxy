@@ -19,6 +19,8 @@ dependencies = [
 [project.optional-dependencies]
 dev = [
     "pytest>=8.0",
+    # Bounded: a new minor version can change formatting and break CI.
+    "ruff>=0.17.8,<0.18",
 ]
 
 [tool.hatch.build.targets.wheel]
@@ -26,3 +28,14 @@ packages = ["src/llm_security_proxy"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 90
+
+[tool.ruff.lint]
+# pycodestyle, pyflakes, import order, modern syntax, likely bugs, and security.
+select = ["E", "F", "I", "UP", "B", "S"]
+
+[tool.ruff.lint.per-file-ignores]
+# pytest tests are written with assert.
+"tests/**" = ["S101"]

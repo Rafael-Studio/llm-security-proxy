@@ -28,7 +28,9 @@ class MockLLMClient(BaseLLMClient):
             created=0,
             model=request.model,
             choices=[
-                Choice(index=0, message=ResponseMessage(content=reply), finish_reason="stop")
+                Choice(
+                    index=0, message=ResponseMessage(content=reply), finish_reason="stop"
+                )
             ],
             usage=Usage(
                 prompt_tokens=prompt_tokens,

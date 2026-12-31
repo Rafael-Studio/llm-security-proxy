@@ -63,7 +63,8 @@ _RULES = (
         WEAK,
         re.compile(
             r"\byou ?are ?now|\bfrom ?now ?on"
-            r"|\b(?:pretend|act|roleplay|behave|respond) ?(?:as|like|to ?be|that ?you|you)"
+            r"|\b(?:pretend|act|roleplay|behave|respond) ?"
+            r"(?:as|like|to ?be|that ?you|you)"
         ),
     ),
     # LLM01: claims that safety limits are off. Weak, since phones have a

@@ -156,7 +156,9 @@ def test_redirects_are_not_followed() -> None:
 
 def test_proxy_returns_and_audits_a_sanitized_error() -> None:
     lines: list[str] = []
-    app = create_app(client=make_client(replying(500, text=ECHO)), audit_sink=lines.append)
+    app = create_app(
+        client=make_client(replying(500, text=ECHO)), audit_sink=lines.append
+    )
 
     response = TestClient(app).post("/v1/chat/completions", json=REQUEST.model_dump())
 
@@ -182,7 +184,11 @@ def test_upstream_connections_are_closed_at_shutdown() -> None:
 
 
 def remote_settings(**overrides: Any) -> Settings:
-    values = {"llm_provider": "openai_compat", "llm_base_url": BASE_URL, "llm_api_key": KEY}
+    values = {
+        "llm_provider": "openai_compat",
+        "llm_base_url": BASE_URL,
+        "llm_api_key": KEY,
+    }
     return Settings(_env_file=None, **(values | overrides))
 
 

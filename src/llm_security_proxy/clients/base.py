@@ -29,5 +29,5 @@ class BaseLLMClient(ABC):
     async def complete(self, request: ChatCompletionRequest) -> ChatCompletionResponse:
         """Send a chat request upstream. Raises UpstreamError if the call fails."""
 
-    async def aclose(self) -> None:
+    async def aclose(self) -> None:  # noqa: B027 - optional, so not abstract
         """Release resources at shutdown. Clients that hold none can ignore this."""

@@ -44,7 +44,9 @@ def is_valid_cpf(value: str) -> bool:
     for position in (9, 10):
         total = sum(
             digit * weight
-            for digit, weight in zip(digits[:position], range(position + 1, 1, -1))
+            for digit, weight in zip(
+                digits[:position], range(position + 1, 1, -1), strict=True
+            )
         )
         if digits[position] != total * 10 % 11 % 10:
             return False
