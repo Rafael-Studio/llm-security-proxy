@@ -2,6 +2,7 @@
 
 from typing import Literal
 
+from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -20,3 +21,5 @@ class Settings(BaseSettings):
     )
 
     llm_provider: Literal["mock"] = "mock"
+    # Capped at the weight of one strong rule, so no setting can disable the guard.
+    injection_block_threshold: int = Field(default=5, ge=1, le=5)
