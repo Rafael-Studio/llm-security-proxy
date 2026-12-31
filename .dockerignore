@@ -1,0 +1,17 @@
+# Deny by default: only what the build needs is sent to Docker. A new secret file
+# is therefore excluded without anyone having to remember to list it here.
+*
+!pyproject.toml
+!LICENSE
+!src/
+
+# Explicit exclusions, in case a rule above is ever loosened.
+.git
+.venv
+.env
+.env.*
+CLAUDE.local.md
+logs/
+tests/
+**/__pycache__
+**/*.py[cod]
