@@ -1,5 +1,6 @@
 """Tests for the core proxy: routing, validation, request IDs, and failure mode."""
 
+import json
 import logging
 from typing import Any
 from uuid import UUID
@@ -152,6 +153,34 @@ def test_unexpected_error_fails_closed_without_leaking(
     assert "secret-value" not in response.text
     assert "secret-value" not in caplog.text
     assert response.headers["X-Request-ID"] in caplog.text
+
+
+def test_size_limits_are_exact(upstream: SpyLLMClient) -> None:
+    body = json.dumps(payload(messages=[{"role": "user", "content": "a" * 2_000}]))
+
+    def status(**limits: int) -> int:
+        settings = Settings(_env_file=None, **limits)
+        client = TestClient(create_app(settings, client=upstream))
+        headers = {"Content-Type": "application/json"}
+        return client.post(URL, content=body, headers=headers).status_code
+
+    assert status(max_request_bytes=len(body), max_prompt_chars=2_000) == 200
+    assert status(max_request_bytes=len(body) - 1) == 413
+    assert status(max_prompt_chars=1_999) == 413
+    assert len(upstream.requests) == 1
+
+
+@pytest.mark.parametrize(
+    "name", ["MAX_REQUEST_BYTES", "MAX_PROMPT_CHARS", "MAX_RESPONSE_BYTES"]
+)
+@pytest.mark.parametrize("value", ["0", "-1", "999999999"])
+def test_size_limits_cannot_be_disabled(
+    monkeypatch: pytest.MonkeyPatch, name: str, value: str
+) -> None:
+    monkeypatch.setenv(name, value)
+
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None)
 
 
 def test_provider_defaults_to_mock(monkeypatch: pytest.MonkeyPatch) -> None:

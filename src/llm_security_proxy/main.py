@@ -16,7 +16,9 @@ from llm_security_proxy.clients.base import BaseLLMClient, UpstreamError
 from llm_security_proxy.clients.mock import MockLLMClient
 from llm_security_proxy.clients.openai_compat import OpenAICompatClient
 from llm_security_proxy.config import Settings
+from llm_security_proxy.errors import error_response
 from llm_security_proxy.guards import dlp, injection
+from llm_security_proxy.limits import BodySizeLimitMiddleware, prompt_size
 from llm_security_proxy.schemas import ChatCompletionRequest, ChatCompletionResponse
 
 logger = logging.getLogger(__name__)
@@ -34,15 +36,8 @@ def build_client(settings: Settings) -> BaseLLMClient:
                 base_url=str(settings.llm_base_url),
                 api_key=settings.llm_api_key,
                 timeout_seconds=settings.llm_timeout_seconds,
+                max_response_bytes=settings.max_response_bytes,
             )
-
-
-def error_response(
-    status_code: int, message: str, error_type: str, param: str | None = None
-) -> JSONResponse:
-    """Build an error in OpenAI's format, so existing SDKs can parse it."""
-    error = {"message": message, "type": error_type, "param": param, "code": None}
-    return JSONResponse(status_code=status_code, content={"error": error})
 
 
 def untrusted_text(body: ChatCompletionRequest) -> str:
@@ -106,6 +101,8 @@ def create_app(
         await llm_client.aclose()
 
     app = FastAPI(title="LLM Security Proxy", version="0.1.0", lifespan=lifespan)
+    # Added before track_request, which therefore wraps it and audits rejections.
+    app.add_middleware(BodySizeLimitMiddleware, max_bytes=settings.max_request_bytes)
 
     @app.middleware("http")
     async def track_request(
@@ -183,6 +180,11 @@ def create_app(
         trail: AuditTrail = request.state.audit_trail
         # The client writes the model name, so it is redacted before it is logged.
         trail.model = dlp.redact(body.model).text
+
+        if prompt_size(body) > settings.max_prompt_chars:
+            return error_response(
+                413, "Prompt is too long.", "invalid_request_error", "messages"
+            )
 
         verdict = injection.inspect(
             untrusted_text(body), settings.injection_block_threshold

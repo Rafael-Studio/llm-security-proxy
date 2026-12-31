@@ -30,6 +30,10 @@ class Settings(BaseSettings):
     # SecretStr prints as "**********", so logging the settings is harmless.
     llm_api_key: SecretStr | None = None
     llm_timeout_seconds: float = Field(default=30, gt=0, le=300)
+    # Every size limit has an upper bound, so no setting can disable it.
+    max_request_bytes: int = Field(default=1_000_000, ge=1_000, le=10_000_000)
+    max_prompt_chars: int = Field(default=100_000, ge=1, le=1_000_000)
+    max_response_bytes: int = Field(default=1_000_000, ge=1_000, le=10_000_000)
     # Capped at the weight of one strong rule, so no setting can disable the guard.
     injection_block_threshold: int = Field(default=5, ge=1, le=5)
     # A file path, or "stdout".

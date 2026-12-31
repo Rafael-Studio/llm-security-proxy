@@ -4,7 +4,7 @@ import time
 
 import pytest
 
-from llm_security_proxy.guards.dlp import is_valid_cpf, redact
+from llm_security_proxy.guards.dlp import is_valid_card, is_valid_cpf, redact
 from llm_security_proxy.guards.injection import inspect
 
 # Fake values in realistic formats. Keys are built in parts so that secret
@@ -120,6 +120,37 @@ def test_non_cpfs_are_not_redacted(number: str) -> None:
 
     assert result.text == f"Order {number}"
     assert result.redacted_types == []
+
+
+@pytest.mark.parametrize(
+    ("number", "valid"),
+    [
+        ("4111 1111 1111 1111", True),
+        ("4222222222222", True),  # 13-digit Visa
+        ("5555-5555-5555-4444", True),
+        ("2223003122003222", True),
+        ("378282246310005", True),
+        ("6362970000457013", True),  # Elo
+        ("4111 1111 1111 1112", False),  # Wrong check digit
+        ("1111 1111 1111 1117", False),  # Passes Luhn, but no network uses it
+        ("45723174000110", False),  # CNPJ: no network uses this length
+    ],
+)
+def test_card_validation(number: str, valid: bool) -> None:
+    assert is_valid_card(number) is valid
+    assert (redact(number).text == "[REDACTED_CREDIT_CARD]") is valid
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("5000 4111 1111 1111 1111", "5000 [REDACTED_CREDIT_CARD]"),
+        ("4111 1111 1111 1111 123", "[REDACTED_CREDIT_CARD] 123"),
+        ("100 529 982 247 25", "100 [REDACTED_CPF]"),
+    ],
+)
+def test_numbers_next_to_other_numbers_are_found(text: str, expected: str) -> None:
+    assert redact(text).text == expected
 
 
 @pytest.mark.parametrize("key", [OPENAI_KEY, GOOGLE_KEY, GITHUB_KEY, AWS_KEY])

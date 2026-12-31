@@ -13,6 +13,9 @@ def isolated_environment(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Non
         "LLM_BASE_URL",
         "LLM_API_KEY",
         "LLM_TIMEOUT_SECONDS",
+        "MAX_REQUEST_BYTES",
+        "MAX_PROMPT_CHARS",
+        "MAX_RESPONSE_BYTES",
         "INJECTION_BLOCK_THRESHOLD",
         "AUDIT_LOG_PATH",
     ):

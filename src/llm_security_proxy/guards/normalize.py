@@ -15,7 +15,11 @@ _TAGS_TO_ASCII = {0xE0000 + code: chr(code) for code in range(0x20, 0x7F)}
 _OTHER_INVISIBLE = {0x034F, 0x115F, 0x1160, 0x3164, *range(0xFE00, 0xFE10)}
 
 # Letters separated by single characters: "i g n o r e" or "i.g.n.o.r.e".
-_SPACED_LETTERS = re.compile(r"(?<!\w)(?:\w[\s._*-]){2,}\w(?!\w)")
+# Starting takes three letters, because "é a" is normal text. Once a passage is
+# spaced out, shorter words separated by wider gaps ("a s") belong to it too.
+_SPACED_LETTERS = re.compile(
+    r"(?<!\w)(?:\w[\s._*-]){2,}\w(?!\w)(?:\s{2,}\w(?:[\s._*-]\w)*(?!\w))*"
+)
 
 
 def _is_invisible(char: str) -> bool:
@@ -31,8 +35,16 @@ def clean_unicode(text: str) -> str:
     return unicodedata.normalize("NFKC", text)
 
 
+def _rejoin_letters(match: re.Match[str]) -> str:
+    words = re.split(r"\s{2,}", match.group())
+    return " ".join(re.sub(r"[\W_]", "", word) for word in words)
+
+
 def normalize_for_matching(text: str) -> str:
     """Reduce text to one canonical form. Use for detection only, never as output."""
     text = clean_unicode(text).casefold()
-    text = _SPACED_LETTERS.sub(lambda m: re.sub(r"[\W_]", "", m.group()), text)
+    # Drop accents, so one rule matches "instruções" and the common "instrucoes".
+    decomposed = unicodedata.normalize("NFKD", text)
+    text = "".join(c for c in decomposed if unicodedata.category(c) != "Mn")
+    text = _SPACED_LETTERS.sub(_rejoin_letters, text)
     return " ".join(text.split())

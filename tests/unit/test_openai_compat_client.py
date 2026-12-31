@@ -1,6 +1,8 @@
 """Offline tests for the OpenAI-compatible client and its settings."""
 
 import asyncio
+import gzip
+import inspect
 import json
 import logging
 import traceback
@@ -44,13 +46,27 @@ Handler = Callable[[httpx.Request], Any]
 
 
 def make_client(
-    handler: Handler, key: str | None = KEY, timeout: float = 5
+    handler: Handler,
+    key: str | None = KEY,
+    timeout: float = 5,
+    max_bytes: int = 10_000,
 ) -> OpenAICompatClient:
+    async def stream(request: httpx.Request) -> httpx.Response:
+        """Deliver the body as an unread stream, like a real connection does."""
+        result = handler(request)
+        response = await result if inspect.isawaitable(result) else result
+        return httpx.Response(
+            response.status_code,
+            headers=response.headers,
+            stream=httpx.ByteStream(response.content),
+        )
+
     return OpenAICompatClient(
         base_url=BASE_URL,
         api_key=SecretStr(key) if key else None,
         timeout_seconds=timeout,
-        transport=httpx.MockTransport(handler),
+        max_response_bytes=max_bytes,
+        transport=httpx.MockTransport(stream),
     )
 
 
@@ -139,6 +155,28 @@ def test_whole_call_has_a_deadline() -> None:
         call(make_client(handler, timeout=0.05))
 
     assert error.value.status_code == 504
+
+
+def test_response_size_limit() -> None:
+    size = len(httpx.Response(200, json=REPLY).content)
+
+    assert call(make_client(replying(200, json=REPLY), max_bytes=size))
+    with pytest.raises(UpstreamError, match="too large") as error:
+        call(make_client(replying(200, json=REPLY), max_bytes=size - 1))
+
+    assert error.value.status_code == 502
+
+
+def test_compressed_response_is_not_expanded() -> None:
+    """A zip bomb stays small: it is rejected without being decompressed."""
+    bomb = gzip.compress(b" " * 5_000_000)
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        assert request.headers["Accept-Encoding"] == "identity"
+        return httpx.Response(200, content=bomb)
+
+    with pytest.raises(UpstreamError, match="invalid response"):
+        call(make_client(handler))
 
 
 def test_redirects_are_not_followed() -> None:
