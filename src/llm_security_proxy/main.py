@@ -1,20 +1,27 @@
 """FastAPI application and routes."""
 
 import logging
-from collections.abc import Awaitable, Callable
+import time
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import asynccontextmanager
+from datetime import UTC, datetime
 from uuid import uuid4
 
 from fastapi import FastAPI, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
-from llm_security_proxy.clients.base import BaseLLMClient
+from llm_security_proxy.audit import AuditLogger, AuditSink, AuditTrail, build_sink
+from llm_security_proxy.clients.base import BaseLLMClient, UpstreamError
 from llm_security_proxy.clients.mock import MockLLMClient
+from llm_security_proxy.clients.openai_compat import OpenAICompatClient
 from llm_security_proxy.config import Settings
 from llm_security_proxy.guards import dlp, injection
 from llm_security_proxy.schemas import ChatCompletionRequest, ChatCompletionResponse
 
 logger = logging.getLogger(__name__)
+
+CHAT_PATH = "/v1/chat/completions"
 
 
 def build_client(settings: Settings) -> BaseLLMClient:
@@ -22,6 +29,12 @@ def build_client(settings: Settings) -> BaseLLMClient:
     match settings.llm_provider:
         case "mock":
             return MockLLMClient()
+        case "openai_compat":
+            return OpenAICompatClient(
+                base_url=str(settings.llm_base_url),
+                api_key=settings.llm_api_key,
+                timeout_seconds=settings.llm_timeout_seconds,
+            )
 
 
 def error_response(
@@ -43,44 +56,73 @@ def untrusted_text(body: ChatCompletionRequest) -> str:
     return "\n".join(m.content for m in body.messages if m.role in ("user", "assistant"))
 
 
-def redact_request(body: ChatCompletionRequest) -> ChatCompletionRequest:
-    """Redact every free-text field that is sent upstream, whatever its role."""
-    messages = [
-        m.model_copy(update={"content": dlp.redact(m.content).text}) for m in body.messages
-    ]
-    model = dlp.redact(body.model).text
-    return body.model_copy(update={"messages": messages, "model": model})
+def redact_request(
+    body: ChatCompletionRequest,
+) -> tuple[ChatCompletionRequest, list[str]]:
+    """Redact all text sent upstream, whatever its role. Also returns entity types."""
+    model = dlp.redact(body.model)
+    found = set(model.redacted_types)
+    messages = []
+    for message in body.messages:
+        result = dlp.redact(message.content)
+        found.update(result.redacted_types)
+        messages.append(message.model_copy(update={"content": result.text}))
+    redacted = body.model_copy(update={"messages": messages, "model": model.text})
+    return redacted, sorted(found)
 
 
-def redact_response(response: ChatCompletionResponse) -> ChatCompletionResponse:
-    """Redact every answer the model generated."""
+def redact_response(
+    response: ChatCompletionResponse,
+) -> tuple[ChatCompletionResponse, list[str]]:
+    """Redact every answer the model generated. Also returns entity types."""
+    found: set[str] = set()
     choices = []
     for choice in response.choices:
-        content = dlp.redact(choice.message.content).text
-        message = choice.message.model_copy(update={"content": content})
-        choices.append(choice.model_copy(update={"message": message}))
-    return response.model_copy(update={"choices": choices})
+        if choice.message.content is not None:
+            result = dlp.redact(choice.message.content)
+            found.update(result.redacted_types)
+            message = choice.message.model_copy(update={"content": result.text})
+            choice = choice.model_copy(update={"message": message})
+        choices.append(choice)
+    return response.model_copy(update={"choices": choices}), sorted(found)
 
 
 def create_app(
-    settings: Settings | None = None, client: BaseLLMClient | None = None
+    settings: Settings | None = None,
+    client: BaseLLMClient | None = None,
+    audit_sink: AuditSink | None = None,
 ) -> FastAPI:
-    """Assemble the app. Tests pass their own `client` to observe upstream calls."""
+    """Assemble the app. Tests pass a `client` and `audit_sink` they can observe."""
     settings = settings or Settings()
     llm_client = client or build_client(settings)
-    app = FastAPI(title="LLM Security Proxy", version="0.1.0")
+    audit = AuditLogger(
+        sink=audit_sink or build_sink(settings.audit_log_path),
+        provider=settings.llm_provider,
+    )
+
+    @asynccontextmanager
+    async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+        yield
+        await llm_client.aclose()
+
+    app = FastAPI(title="LLM Security Proxy", version="0.1.0", lifespan=lifespan)
 
     @app.middleware("http")
-    async def assign_request_id(
+    async def track_request(
         request: Request, call_next: Callable[[Request], Awaitable[Response]]
     ) -> Response:
-        """Give every request an ID before validation, so rejected ones are traceable.
+        """Give every request an ID, and audit every chat request.
 
+        This wraps validation and routing, so rejected requests are recorded too.
         The ID is always generated here. Trusting one sent by the client would
         let an attacker forge or confuse audit entries.
         """
         request_id = str(uuid4())
+        trail = AuditTrail()
         request.state.request_id = request_id
+        request.state.audit_trail = trail
+        timestamp = datetime.now(UTC)
+        start = time.perf_counter()
         try:
             response = await call_next(request)
         except Exception as exc:
@@ -88,6 +130,24 @@ def create_app(
             # could contain prompt text, and therefore PII.
             logger.error("request_id=%s unhandled=%s", request_id, type(exc).__name__)
             response = error_response(500, "Internal proxy error.", "server_error")
+
+        # The same decoded path the router matches. The raw URL could spell it
+        # differently ("%63hat") and escape the audit.
+        if request.scope["path"] == CHAT_PATH:
+            try:
+                audit.write(
+                    timestamp=timestamp,
+                    request_id=request_id,
+                    trail=trail,
+                    status_code=response.status_code,
+                    latency_ms=(time.perf_counter() - start) * 1000,
+                )
+            except Exception as exc:
+                # Fail closed: an answer that cannot be audited is not delivered.
+                logger.error(
+                    "request_id=%s audit_failure=%s", request_id, type(exc).__name__
+                )
+                response = error_response(500, "Internal proxy error.", "server_error")
         response.headers["X-Request-ID"] = request_id
         return response
 
@@ -100,12 +160,18 @@ def create_app(
         param = ".".join(str(part) for part in first["loc"] if part != "body")
         return error_response(400, first["msg"], "invalid_request_error", param or None)
 
+    @app.exception_handler(UpstreamError)
+    async def report_upstream_error(request: Request, exc: UpstreamError) -> JSONResponse:
+        """Return the client's safe description of the failure."""
+        logger.error("request_id=%s upstream=%s", request.state.request_id, exc.message)
+        return error_response(exc.status_code, exc.message, "upstream_error")
+
     @app.get("/health")
     async def health() -> dict[str, str]:
         """Report that the process is up. Reveals no configuration."""
         return {"status": "ok"}
 
-    @app.post("/v1/chat/completions", response_model=ChatCompletionResponse)
+    @app.post(CHAT_PATH, response_model=ChatCompletionResponse)
     async def chat_completions(
         body: ChatCompletionRequest, request: Request
     ) -> ChatCompletionResponse | JSONResponse:
@@ -114,9 +180,14 @@ def create_app(
         No guard exception is caught here. It stops the request at that point,
         and the middleware turns it into a sanitized 500 (fail closed).
         """
+        trail: AuditTrail = request.state.audit_trail
+        # The client writes the model name, so it is redacted before it is logged.
+        trail.model = dlp.redact(body.model).text
+
         verdict = injection.inspect(
             untrusted_text(body), settings.injection_block_threshold
         )
+        trail.matched_rules = verdict.matched_rules
         if not verdict.allowed:
             logger.warning(
                 "request_id=%s decision=BLOCK rules=%s",
@@ -128,7 +199,9 @@ def create_app(
                 403, "Request blocked by security policy.", "policy_violation"
             )
 
-        response = await llm_client.complete(redact_request(body))
-        return redact_response(response)
+        safe_body, trail.input_redactions = redact_request(body)
+        response = await llm_client.complete(safe_body)
+        safe_response, trail.output_redactions = redact_response(response)
+        return safe_response
 
     return app

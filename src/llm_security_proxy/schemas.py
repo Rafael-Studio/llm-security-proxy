@@ -25,7 +25,9 @@ class RequestMessage(StrictRequestModel):
 class ChatCompletionRequest(StrictRequestModel):
     """The supported subset of the OpenAI chat completion request."""
 
-    model: str = Field(min_length=1)
+    # Restricted because it is sent upstream and logged, so it must not be a place
+    # to hide free text.
+    model: str = Field(max_length=128, pattern=r"^[A-Za-z0-9][A-Za-z0-9._:/-]*$")
     messages: list[RequestMessage] = Field(min_length=1)
     temperature: float | None = Field(default=None, ge=0, le=2)
     top_p: float | None = Field(default=None, ge=0, le=1)
@@ -38,7 +40,8 @@ class ResponseMessage(BaseModel):
     """The assistant's reply."""
 
     role: Literal["assistant"] = "assistant"
-    content: str
+    # Providers send null when the model refuses or runs out of tokens.
+    content: str | None = None
 
 
 class Choice(BaseModel):
